@@ -8,7 +8,8 @@ from adslproxy.settings import *
 import platform
 from loguru import logger
 from retrying import retry, RetryError
-import redis
+import hashlib
+from urllib.parse import urlencode
 
 if platform.python_version().startswith('2.'):
     import commands as subprocess
@@ -20,9 +21,22 @@ else:
 
 class Sender(object):
     """
+    生成 qs
+    """
+
+    def generate_url_signature(self, payload):
+        payload['timestamp'] = int(time.time())
+        qs = ''
+        for i in sorted(payload.items()):
+            qs += f'{i[0]}{i[1]}'
+        payload += API_SIGNATURE
+        payload['signature'] = hashlib.md5(qs.encode('utf-8')).hexdigest()
+        return urlencode(payload)
+
+    """
     拨号并发送到 Redis
     """
-    
+
     def extract_ip(self):
         """
         获取本机IP
@@ -36,7 +50,7 @@ class Sender(object):
         if result:
             # 返回拨号后的 IP 地址
             return result.group(1)
-    
+
     def test_proxy(self, proxy):
         """
         测试代理，返回测试结果
@@ -52,7 +66,7 @@ class Sender(object):
                 return True
         except (ConnectionError, ReadTimeout):
             return False
-    
+
     @retry(retry_on_result=lambda x: x is not True, stop_max_attempt_number=10)
     def remove_proxy(self):
         """
@@ -62,25 +76,38 @@ class Sender(object):
         logger.info(f'Removing {CLIENT_NAME}...')
         try:
             # 由于拨号就会中断连接，所以每次都要重新建立连接
-            if hasattr(self, 'redis') and self.redis:
-                self.redis.close()
-            self.redis = RedisClient()
-            self.redis.remove(CLIENT_NAME)
-            logger.info(f'Removed {CLIENT_NAME} successfully')
+            payload = {
+                "server": CLIENT_NAME
+            }
+
+            qs = self.generate_url_signature(payload)
+
+            url = f"{API_URL}/api/remove?{qs}"
+            res = requests.get(url)
+            logger.info(f'Result is {res.text} Removed {CLIENT_NAME} successfully')
             return True
-        except redis.ConnectionError:
+        except requests.exceptions.ConnectionError:
             logger.info(f'Remove {CLIENT_NAME} failed')
-    
+
     def set_proxy(self, proxy):
         """
         设置代理
         :param proxy: 代理
         :return: None
         """
-        self.redis = RedisClient()
-        if self.redis.set(CLIENT_NAME, proxy):
+
+        payload = {
+            "server": CLIENT_NAME,
+            "ip": proxy.split(":")[0],
+            "port": proxy.split(":")[1]
+        }
+
+        qs = self.generate_url_signature(payload)
+        url = f"{API_URL}/api/update?{qs}"
+        res = requests.get(url)
+        if res.status_code == 200 and res.text == 'ok':
             logger.info(f'Successfully set proxy {proxy}')
-    
+
     def loop(self):
         """
         循环拨号
@@ -90,7 +117,7 @@ class Sender(object):
             logger.info('Starting dial...')
             self.run()
             time.sleep(DIAL_CYCLE)
-    
+
     def run(self):
         """
         拨号主进程

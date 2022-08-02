@@ -41,3 +41,10 @@ SERVER_HOST = env.str('SERVER_HOST', '0.0.0.0')
 PROXY_PORT = env.int('PROXY_PORT', 3128)
 PROXY_USERNAME = env.str('PROXY_USERNAME', '')
 PROXY_PASSWORD = env.str('PROXY_PASSWORD', '')
+
+# 更新代理相关API参数
+API_URL = env.str('API_URL', '')
+API_SIGNATURE = env.str('API_SIGNATURE', '')
+
+
+
