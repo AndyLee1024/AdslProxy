@@ -149,7 +149,7 @@ class Sender(object):
 
     def test_proxy(self, proxy, timeout=PROXY_TEST_TIMEOUT):
         """
-        测试代理，返回测试结果。使用 stream 避免下载完整响应体。
+        测试代理，返回测试结果。最多读取 PROXY_TEST_MAX_BYTES，避免下载完整响应体。
         :param proxy: 代理
         :param timeout: 请求超时时间
         :return: 测试结果
@@ -160,7 +160,15 @@ class Sender(object):
                 'http': 'http://' + proxy,
                 'https': 'https://' + proxy
             }, timeout=timeout, stream=True)
-            return response.status_code == 200
+            if response.status_code != 200:
+                return False
+            bytes_read = 0
+            max_bytes = max(1, PROXY_TEST_MAX_BYTES)
+            for chunk in response.iter_content(chunk_size=8192):
+                bytes_read += len(chunk)
+                if bytes_read >= max_bytes:
+                    break
+            return True
         except RequestException:
             return False
         finally:
@@ -181,6 +189,25 @@ class Sender(object):
                 process.kill()
             except ProcessLookupError:
                 pass
+
+    def reap_process(self, process, timeout=1):
+        """
+        有界地回收拨号进程，并关闭管道，避免脱离进程组的子进程持有管道导致永久等待。
+        """
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                logger.warning(f'Dial process {process.pid} did not exit during cleanup')
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
 
     def dial(self):
         """
@@ -208,9 +235,14 @@ class Sender(object):
             stdout, stderr = process.communicate(timeout=DIAL_TIMEOUT)
         except subprocess.TimeoutExpired:
             self.kill_process(process)
-            process.communicate()
+            self.reap_process(process)
             logger.error(f'Dial command timed out after {DIAL_TIMEOUT}s')
             return False
+        except KeyboardInterrupt:
+            self.kill_process(process)
+            self.reap_process(process)
+            logger.warning('Dial interrupted, terminated dial command')
+            raise
 
         elapsed = time.monotonic() - started_at
         if process.returncode != 0:

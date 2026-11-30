@@ -118,10 +118,19 @@ ppp0      Link encap:Point-to-Point Protocol
 
     def test_test_proxy_streams_and_closes_response(self):
         response = Mock(status_code=200)
+        response.iter_content.return_value = [b'ok']
         with patch.object(sender_module.requests, 'get', return_value=response) as get:
             self.assertTrue(Sender().test_proxy('1.2.3.4:3128'))
 
         self.assertTrue(get.call_args.kwargs['stream'])
+        response.close.assert_called_once_with()
+
+    def test_test_proxy_fails_when_body_transfer_breaks(self):
+        response = Mock(status_code=200)
+        response.iter_content.side_effect = sender_module.RequestException('connection dropped')
+        with patch.object(sender_module.requests, 'get', return_value=response):
+            self.assertFalse(Sender().test_proxy('1.2.3.4:3128'))
+
         response.close.assert_called_once_with()
 
     def test_wait_for_ip_polls_until_ip_is_ready(self):
@@ -189,6 +198,29 @@ ppp0      Link encap:Point-to-Point Protocol
         with patch.object(sender_module, 'DIAL_BASH', 'sleep 2'), \
                 patch.object(sender_module, 'DIAL_TIMEOUT', 0.1):
             self.assertFalse(Sender().dial())
+
+    def test_dial_timeout_does_not_wait_for_detached_pipe_holders(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX process group test')
+        with patch.object(sender_module, 'DIAL_BASH', 'setsid sleep 5 & sleep 5'), \
+                patch.object(sender_module, 'DIAL_TIMEOUT', 0.1):
+            started_at = sender_module.time.monotonic()
+            self.assertFalse(Sender().dial())
+            elapsed = sender_module.time.monotonic() - started_at
+
+        self.assertLess(elapsed, 2)
+
+    def test_dial_interrupt_cleans_up_process(self):
+        process = Mock()
+        process.communicate.side_effect = KeyboardInterrupt
+        with patch.object(sender_module.subprocess, 'Popen', return_value=process), \
+                patch.object(Sender, 'kill_process') as kill_process, \
+                patch.object(Sender, 'reap_process') as reap_process, \
+                self.assertRaises(KeyboardInterrupt):
+            Sender().dial()
+
+        kill_process.assert_called_once_with(process)
+        reap_process.assert_called_once_with(process)
 
     def test_run_integrates_dial_proxy_check_and_api_update(self):
         api_server = ThreadingHTTPServer(('127.0.0.1', 0), ApiHandler)

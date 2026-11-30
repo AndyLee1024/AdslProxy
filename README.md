@@ -40,7 +40,8 @@ export API_SIGNATURE=
 | `DIAL_IP_TIMEOUT` | 20 | 等待拨号网卡获取 IP 的最长时间（秒） |
 | `DIAL_IP_POLL_INTERVAL` | 0.5 | 拨号网卡 IP 轮询间隔（秒） |
 | `PROXY_READY_TIMEOUT` | 30 | 等待代理可用的最长时间（秒） |
-| `PROXY_TEST_TIMEOUT` | 5 | 单次代理可用性测试超时时间（秒） |
+| `PROXY_TEST_TIMEOUT` | 20 | 单次代理可用性测试超时时间（秒），默认继承 `TEST_TIMEOUT` |
+| `PROXY_TEST_MAX_BYTES` | 65536 | 单次代理可用性测试最多读取的响应体字节数 |
 | `PROXY_READY_INTERVAL` | 2 | 代理可用性轮询间隔（秒） |
 | `API_TIMEOUT` | 5 | 代理池 API 请求超时时间（秒） |
 | `API_RETRY_ATTEMPTS` | 3 | 代理池 API 请求总尝试次数 |

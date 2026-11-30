@@ -17,10 +17,14 @@ DIAL_IFNAME = env.str('DIAL_IFNAME', 'ppp0')
 DIAL_IP_TIMEOUT = env.float('DIAL_IP_TIMEOUT', 20)
 # 拨号网卡 IP 轮询间隔
 DIAL_IP_POLL_INTERVAL = env.float('DIAL_IP_POLL_INTERVAL', 0.5)
+# 测试超时时间
+TEST_TIMEOUT = env.float('TEST_TIMEOUT', 20)
 # 等待代理可用的最长时间
 PROXY_READY_TIMEOUT = env.float('PROXY_READY_TIMEOUT', 30)
-# 单次代理可用性测试超时时间
-PROXY_TEST_TIMEOUT = env.float('PROXY_TEST_TIMEOUT', 5)
+# 单次代理可用性测试超时时间，默认继承 TEST_TIMEOUT
+PROXY_TEST_TIMEOUT = env.float('PROXY_TEST_TIMEOUT', TEST_TIMEOUT)
+# 代理可用性测试最多读取的响应体字节数
+PROXY_TEST_MAX_BYTES = env.int('PROXY_TEST_MAX_BYTES', 65536)
 # 代理可用性轮询间隔
 PROXY_READY_INTERVAL = env.float('PROXY_READY_INTERVAL', 2)
 
@@ -40,8 +44,6 @@ REDIS_KEY = env.str('REDIS_KEY', 'adsl')
 TEST_URL = env.str('TEST_URL', 'http://www.baidu.com')
 # 测试最大失败次数
 TEST_MAX_ERROR_COUNT = env.int('TEST_MAX_ERROR_COUNT', 10)
-# 测试超时时间
-TEST_TIMEOUT = env.int('TEST_TIMEOUT', 20)
 # 测试周期
 TEST_CYCLE = env.int('TEST_CYCLE', 100)
 
