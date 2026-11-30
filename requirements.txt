@@ -3,3 +3,4 @@ tornado
 environs
 loguru
 redis
+aiohttp

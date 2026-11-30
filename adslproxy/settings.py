@@ -59,6 +59,8 @@ PROXY_PASSWORD = env.str('PROXY_PASSWORD', '')
 # 更新代理相关API参数
 API_URL = env.str('API_URL', '')
 API_SIGNATURE = env.str('API_SIGNATURE', '')
+# API 签名 timestamp 允许的最大时间偏差
+API_SIGNATURE_TOLERANCE = env.float('API_SIGNATURE_TOLERANCE', 300)
 # API 请求超时时间
 API_TIMEOUT = env.float('API_TIMEOUT', 5)
 # API 请求失败重试次数
