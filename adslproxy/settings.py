@@ -4,7 +4,7 @@ from environs import Env
 env = Env()
 
 # 拨号间隔，单位秒
-DIAL_CYCLE = env.int('DIAL_CYCLE', 100)
+DIAL_CYCLE = env.float('DIAL_CYCLE', 100)
 # 拨号出错重试间隔
 DIAL_ERROR_CYCLE = env.float('DIAL_ERROR_CYCLE', 5)
 # 拨号命令
@@ -19,6 +19,8 @@ DIAL_IP_TIMEOUT = env.float('DIAL_IP_TIMEOUT', 20)
 DIAL_IP_POLL_INTERVAL = env.float('DIAL_IP_POLL_INTERVAL', 0.5)
 # 等待代理可用的最长时间
 PROXY_READY_TIMEOUT = env.float('PROXY_READY_TIMEOUT', 30)
+# 单次代理可用性测试超时时间
+PROXY_TEST_TIMEOUT = env.float('PROXY_TEST_TIMEOUT', 5)
 # 代理可用性轮询间隔
 PROXY_READY_INTERVAL = env.float('PROXY_READY_INTERVAL', 2)
 

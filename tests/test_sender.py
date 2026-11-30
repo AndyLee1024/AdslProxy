@@ -1,10 +1,47 @@
 import hashlib
+import os
+import socketserver
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import adslproxy.sender.sender as sender_module
 from adslproxy.sender.sender import Sender
+
+
+class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
+class QuietHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+class ApiHandler(QuietHandler):
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        self.server.events.append((parsed.path, query))
+        if parsed.path not in ('/api/remove', '/api/update'):
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = b'ok'
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ProxyHandler(QuietHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
 
 class SenderTest(unittest.TestCase):
@@ -65,6 +102,27 @@ ppp0: flags=4305<UP,POINTOPOINT,RUNNING,NOARP,MULTICAST>  mtu 1492
 
         with patch.object(Sender, 'command_output', side_effect=command_output):
             self.assertEqual(Sender().extract_ip(), '113.128.9.239')
+
+    def test_extract_ip_supports_ifconfig_inet_addr_format(self):
+        ifconfig_output = '''
+ppp0      Link encap:Point-to-Point Protocol
+          inet addr:113.128.9.239  P-t-P:10.10.10.10  Mask:255.255.255.255
+
+'''
+
+        def command_output(command, timeout=2):
+            return ifconfig_output if command[0] == 'ifconfig' else ''
+
+        with patch.object(Sender, 'command_output', side_effect=command_output):
+            self.assertEqual(Sender().extract_ip(), '113.128.9.239')
+
+    def test_test_proxy_streams_and_closes_response(self):
+        response = Mock(status_code=200)
+        with patch.object(sender_module.requests, 'get', return_value=response) as get:
+            self.assertTrue(Sender().test_proxy('1.2.3.4:3128'))
+
+        self.assertTrue(get.call_args.kwargs['stream'])
+        response.close.assert_called_once_with()
 
     def test_wait_for_ip_polls_until_ip_is_ready(self):
         with patch.object(Sender, 'extract_ip', side_effect=[None, None, '1.2.3.4']) as extract_ip, \
@@ -131,6 +189,53 @@ ppp0: flags=4305<UP,POINTOPOINT,RUNNING,NOARP,MULTICAST>  mtu 1492
         with patch.object(sender_module, 'DIAL_BASH', 'sleep 2'), \
                 patch.object(sender_module, 'DIAL_TIMEOUT', 0.1):
             self.assertFalse(Sender().dial())
+
+    def test_run_integrates_dial_proxy_check_and_api_update(self):
+        api_server = ThreadingHTTPServer(('127.0.0.1', 0), ApiHandler)
+        api_server.events = []
+        proxy_server = ThreadingHTTPServer(('127.0.0.1', 0), ProxyHandler)
+        api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+        proxy_thread = threading.Thread(target=proxy_server.serve_forever, daemon=True)
+        api_thread.start()
+        proxy_thread.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                ip_path = os.path.join(directory, 'ip')
+                with open(ip_path, 'w') as file:
+                    file.write("#!/bin/sh\n")
+                    file.write("echo '2: ppp0    inet 127.0.0.1 peer 10.0.0.1/32 scope global ppp0'\n")
+                os.chmod(ip_path, 0o755)
+
+                proxy_port = proxy_server.server_address[1]
+                with patch.object(sender_module, 'API_URL', 'http://127.0.0.1:%s' % api_server.server_address[1]), \
+                        patch.object(sender_module, 'API_TIMEOUT', 1), \
+                        patch.object(sender_module, 'DIAL_BASH', 'true'), \
+                        patch.object(sender_module, 'DIAL_TIMEOUT', 2), \
+                        patch.object(sender_module, 'DIAL_IP_TIMEOUT', 2), \
+                        patch.object(sender_module, 'DIAL_IP_POLL_INTERVAL', 0.01), \
+                        patch.object(sender_module, 'PROXY_PORT', proxy_port), \
+                        patch.object(sender_module, 'PROXY_USERNAME', ''), \
+                        patch.object(sender_module, 'PROXY_PASSWORD', ''), \
+                        patch.object(sender_module, 'PROXY_READY_TIMEOUT', 2), \
+                        patch.object(sender_module, 'PROXY_TEST_TIMEOUT', 1), \
+                        patch.object(sender_module, 'PROXY_READY_INTERVAL', 0.01), \
+                        patch.object(sender_module, 'TEST_URL', 'http://example.com/'), \
+                        patch.dict(os.environ, {'PATH': directory + os.pathsep + os.environ['PATH']}):
+                    self.assertTrue(Sender().run())
+        finally:
+            api_server.shutdown()
+            proxy_server.shutdown()
+            api_server.server_close()
+            proxy_server.server_close()
+            api_thread.join()
+            proxy_thread.join()
+
+        paths = [path for path, query in api_server.events]
+        self.assertEqual(paths, ['/api/remove', '/api/update'])
+        update_query = api_server.events[1][1]
+        self.assertEqual(update_query['ip'], ['127.0.0.1'])
+        self.assertEqual(update_query['port'], [str(proxy_server.server_address[1])])
 
     def test_mask_proxy_hides_password(self):
         self.assertEqual(

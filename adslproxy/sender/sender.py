@@ -13,7 +13,7 @@ from requests.exceptions import RequestException
 
 from adslproxy.settings import *
 
-IP_PATTERN = re.compile(r'\binet\s+((?:\d{1,3}\.){3}\d{1,3})\b')
+IP_PATTERN = re.compile(r'\binet\s+(?:addr:)?((?:\d{1,3}\.){3}\d{1,3})\b')
 
 
 class Sender(object):
@@ -147,23 +147,25 @@ class Sender(object):
                 return result.group(1)
         return None
 
-    def test_proxy(self, proxy, timeout=TEST_TIMEOUT):
+    def test_proxy(self, proxy, timeout=PROXY_TEST_TIMEOUT):
         """
-        测试代理，返回测试结果
+        测试代理，返回测试结果。使用 stream 避免下载完整响应体。
         :param proxy: 代理
         :param timeout: 请求超时时间
         :return: 测试结果
         """
+        response = None
         try:
             response = requests.get(TEST_URL, proxies={
                 'http': 'http://' + proxy,
                 'https': 'https://' + proxy
-            }, timeout=timeout)
-            if response.status_code == 200:
-                return True
+            }, timeout=timeout, stream=True)
+            return response.status_code == 200
         except RequestException:
-            pass
-        return False
+            return False
+        finally:
+            if response is not None:
+                response.close()
 
     def kill_process(self, process):
         """
@@ -246,7 +248,7 @@ class Sender(object):
             if remaining <= 0:
                 return False
             attempts += 1
-            if self.test_proxy(proxy, timeout=min(TEST_TIMEOUT, remaining)):
+            if self.test_proxy(proxy, timeout=min(PROXY_TEST_TIMEOUT, remaining)):
                 logger.debug(f'Proxy {self.mask_proxy(proxy)} became ready after {attempts} attempts')
                 return True
             remaining = deadline - time.monotonic()
