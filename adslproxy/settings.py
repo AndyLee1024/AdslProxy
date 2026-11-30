@@ -53,6 +53,8 @@ SERVER_HOST = env.str('SERVER_HOST', '0.0.0.0')
 
 # 代理端口
 PROXY_PORT = env.int('PROXY_PORT', 3128)
+# 连接代理服务本身使用的协议；TLS 代理设为 https
+PROXY_SCHEME = env.str('PROXY_SCHEME', 'http')
 PROXY_USERNAME = env.str('PROXY_USERNAME', '')
 PROXY_PASSWORD = env.str('PROXY_PASSWORD', '')
 
@@ -67,6 +69,10 @@ API_TIMEOUT = env.float('API_TIMEOUT', 5)
 API_RETRY_ATTEMPTS = env.int('API_RETRY_ATTEMPTS', 3)
 # API 请求失败重试间隔
 API_RETRY_INTERVAL = env.float('API_RETRY_INTERVAL', 1)
+# 代理读取 API 密钥，通过 X-API-Key 请求头传入
+API_READ_KEY = env.str('API_READ_KEY', '')
+# 是否允许未认证的代理读取 API（仅限可信网络）
+API_ALLOW_UNAUTHENTICATED_READS = env.bool('API_ALLOW_UNAUTHENTICATED_READS', False)
 
 
 

@@ -11,3 +11,7 @@ services:
     environment:
       REDIS_HOST:
       REDIS_PASSWORD:
+      API_SIGNATURE:
+      API_READ_KEY:
+      PROXY_USERNAME:
+      PROXY_PASSWORD:

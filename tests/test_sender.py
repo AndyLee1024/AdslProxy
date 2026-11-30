@@ -76,7 +76,7 @@ class SenderTest(unittest.TestCase):
         )
 
     def test_api_request_uses_timeout(self):
-        response = Mock(status_code=200, text='ok')
+        response = Mock(status_code=200, text='')
         with patch.object(sender_module, 'API_URL', 'http://api.example.com'), \
                 patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
             result = Sender().api_request('/api/remove', {'server': 'adsl1'}, 'remove proxy')
@@ -152,6 +152,19 @@ ppp0      Link encap:Point-to-Point Protocol
     def test_test_proxy_fails_when_http_client_fails(self):
         with patch.object(sender_module, 'get_with_total_timeout', side_effect=sender_module.HttpRequestError('connection dropped')):
             self.assertFalse(Sender().test_proxy('1.2.3.4:3128'))
+
+    def test_test_proxy_supports_tls_proxy_scheme(self):
+        response = Mock(status_code=200)
+        with patch.object(sender_module, 'PROXY_SCHEME', 'https'), \
+                patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
+            self.assertTrue(Sender().test_proxy('1.2.3.4:3128'))
+
+        self.assertEqual(get.call_args[1]['proxy_url'], 'https://1.2.3.4:3128')
+
+    def test_test_proxy_rejects_unknown_proxy_scheme(self):
+        with patch.object(sender_module, 'PROXY_SCHEME', 'socks5'):
+            with self.assertRaises(ValueError):
+                Sender().test_proxy('1.2.3.4:3128')
 
     def start_trickle_server(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), TrickleHandler)

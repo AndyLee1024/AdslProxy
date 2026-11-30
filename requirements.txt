@@ -1,6 +1,6 @@
-requests
 tornado
 environs
 loguru
 redis
 aiohttp
+uvloop; implementation_name == 'cpython' and python_version >= '3.6'

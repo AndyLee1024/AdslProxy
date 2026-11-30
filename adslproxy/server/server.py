@@ -1,4 +1,5 @@
 # coding=utf-8
+import hmac
 import ipaddress
 import json
 
@@ -55,6 +56,36 @@ class Server(RequestHandler):
             return None
         return payload
 
+    def read_authorized(self, api):
+        if api not in ('random', 'proxies', 'all'):
+            return True
+        if API_ALLOW_UNAUTHENTICATED_READS:
+            return True
+        if not API_READ_KEY:
+            return False
+        provided = self.request.headers.get('X-API-Key', '')
+        return hmac.compare_digest(provided, API_READ_KEY)
+
+    def apply_write(self, payload, proxy):
+        """
+        原子拒绝落后于已接受写入的请求，防止捕获的旧请求覆盖新代理。
+        """
+        try:
+            timestamp = int(payload['timestamp'])
+        except (TypeError, ValueError):
+            self.fail(400, 'bad request')
+            return
+        accepted = self.redis.write_if_fresh(
+            payload['server'],
+            proxy,
+            timestamp,
+            payload['signature']
+        )
+        if not accepted:
+            self.fail(409, 'stale write')
+            return
+        self.write('ok')
+
     @staticmethod
     def proxy_address(ip, port):
         ip_object = ipaddress.ip_address(ip)
@@ -80,8 +111,7 @@ class Server(RequestHandler):
             self.fail(400, 'bad request')
             return
 
-        self.redis.set(payload['server'], proxy)
-        self.write('ok')
+        self.apply_write(payload, proxy)
 
     def remove_proxy(self):
         """
@@ -90,8 +120,7 @@ class Server(RequestHandler):
         payload = self.write_payload(('server',))
         if payload is None:
             return
-        self.redis.remove(payload['server'])
-        self.write('ok')
+        self.apply_write(payload, '')
 
     def get(self, api=''):
         """
@@ -104,6 +133,9 @@ class Server(RequestHandler):
             return
         if api in ('api/remove', 'remove'):
             self.remove_proxy()
+            return
+        if not self.read_authorized(api):
+            self.fail(403, 'forbidden')
             return
 
         if not api:

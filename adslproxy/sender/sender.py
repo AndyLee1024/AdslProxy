@@ -72,7 +72,7 @@ class Sender(object):
         :return: 是否移除成功
         """
         logger.info(f'Removing {CLIENT_NAME}...')
-        response = self.api_request('/api/remove', {'server': CLIENT_NAME}, 'remove proxy', expected_text='ok')
+        response = self.api_request('/api/remove', {'server': CLIENT_NAME}, 'remove proxy')
         if response is not None:
             logger.info(f'Removed {CLIENT_NAME} successfully')
             return True
@@ -154,11 +154,14 @@ class Sender(object):
         :param timeout: 请求超时时间
         :return: 测试结果
         """
+        scheme = PROXY_SCHEME.lower()
+        if scheme not in ('http', 'https'):
+            raise ValueError('PROXY_SCHEME must be http or https')
         try:
             response = get_with_total_timeout(
                 TEST_URL,
                 timeout=timeout,
-                proxy_url='http://' + proxy,
+                proxy_url=scheme + '://' + proxy,
                 max_bytes=PROXY_TEST_MAX_BYTES
             )
             return response.status_code == 200

@@ -1,7 +1,6 @@
 import time
-from requests import ReadTimeout
 from adslproxy.db import RedisClient
-import requests
+from adslproxy.http_client import HttpRequestError, get_with_total_timeout
 from adslproxy import settings
 from collections import defaultdict
 from loguru import logger
@@ -19,15 +18,20 @@ class Checker(object):
         :param proxy: 代理
         :return: 测试结果
         """
+        scheme = settings.PROXY_SCHEME.lower()
+        if scheme not in ('http', 'https'):
+            raise ValueError('PROXY_SCHEME must be http or https')
         try:
-            response = requests.get(settings.TEST_URL, proxies={
-                'http': 'http://' + proxy,
-                'https': 'https://' + proxy
-            }, timeout=settings.TEST_TIMEOUT)
+            response = get_with_total_timeout(
+                settings.TEST_URL,
+                timeout=settings.TEST_TIMEOUT,
+                proxy_url=scheme + '://' + proxy,
+                max_bytes=settings.PROXY_TEST_MAX_BYTES
+            )
             logger.debug(f'Using {proxy} to test {settings.TEST_URL}...')
             if response.status_code == 200:
                 return True
-        except (ConnectionError, ReadTimeout):
+        except HttpRequestError:
             return False
     
     def run(self):
