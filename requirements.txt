@@ -2,4 +2,4 @@ requests
 tornado
 environs
 loguru
-retrying
+redis
