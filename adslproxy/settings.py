@@ -4,13 +4,29 @@ from environs import Env
 env = Env()
 
 # 拨号间隔，单位秒
-DIAL_CYCLE = env.int('DIAL_CYCLE', 100)
+DIAL_CYCLE = env.float('DIAL_CYCLE', 100)
 # 拨号出错重试间隔
-DIAL_ERROR_CYCLE = env.int('DIAL_ERROR_CYCLE', 5)
+DIAL_ERROR_CYCLE = env.float('DIAL_ERROR_CYCLE', 5)
 # 拨号命令
 DIAL_BASH = env.str('DIAL_BASH', 'adsl-stop;adsl-start')
+# 拨号命令超时时间
+DIAL_TIMEOUT = env.float('DIAL_TIMEOUT', 60)
 # 拨号网卡
 DIAL_IFNAME = env.str('DIAL_IFNAME', 'ppp0')
+# 等待拨号网卡获取 IP 的最长时间
+DIAL_IP_TIMEOUT = env.float('DIAL_IP_TIMEOUT', 20)
+# 拨号网卡 IP 轮询间隔
+DIAL_IP_POLL_INTERVAL = env.float('DIAL_IP_POLL_INTERVAL', 0.5)
+# 测试超时时间
+TEST_TIMEOUT = env.float('TEST_TIMEOUT', 20)
+# 等待代理可用的最长时间
+PROXY_READY_TIMEOUT = env.float('PROXY_READY_TIMEOUT', 30)
+# 单次代理可用性测试超时时间，默认继承 TEST_TIMEOUT
+PROXY_TEST_TIMEOUT = env.float('PROXY_TEST_TIMEOUT', TEST_TIMEOUT)
+# 代理可用性测试最多读取的响应体字节数
+PROXY_TEST_MAX_BYTES = env.int('PROXY_TEST_MAX_BYTES', 65536)
+# 代理可用性轮询间隔
+PROXY_READY_INTERVAL = env.float('PROXY_READY_INTERVAL', 2)
 
 # 客户端唯一标识
 CLIENT_NAME = env.str('CLIENT_NAME', 'adsl1')
@@ -28,8 +44,6 @@ REDIS_KEY = env.str('REDIS_KEY', 'adsl')
 TEST_URL = env.str('TEST_URL', 'http://www.baidu.com')
 # 测试最大失败次数
 TEST_MAX_ERROR_COUNT = env.int('TEST_MAX_ERROR_COUNT', 10)
-# 测试超时时间
-TEST_TIMEOUT = env.int('TEST_TIMEOUT', 20)
 # 测试周期
 TEST_CYCLE = env.int('TEST_CYCLE', 100)
 
@@ -45,6 +59,12 @@ PROXY_PASSWORD = env.str('PROXY_PASSWORD', '')
 # 更新代理相关API参数
 API_URL = env.str('API_URL', '')
 API_SIGNATURE = env.str('API_SIGNATURE', '')
+# API 请求超时时间
+API_TIMEOUT = env.float('API_TIMEOUT', 5)
+# API 请求失败重试次数
+API_RETRY_ATTEMPTS = env.int('API_RETRY_ATTEMPTS', 3)
+# API 请求失败重试间隔
+API_RETRY_INTERVAL = env.float('API_RETRY_INTERVAL', 1)
 
 
 
