@@ -23,7 +23,29 @@ export PROXY_PORT=
 export PROXY_USERNAME=
 # 拨号云主机配置的代理密码，无认证则留空
 export PROXY_PASSWORD=
+# 代理池 API 地址和签名密钥
+export API_URL=
+export API_SIGNATURE=
 ```
+
+### 拨号效率参数
+
+以下参数均有默认值，通常只需要调整 `DIAL_CYCLE`：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | ---: | --- |
+| `DIAL_CYCLE` | 100 | 成功拨号时，两次拨号开始时间的间隔（秒） |
+| `DIAL_ERROR_CYCLE` | 5 | 拨号失败后的重试间隔（秒） |
+| `DIAL_TIMEOUT` | 60 | 拨号命令最长执行时间（秒） |
+| `DIAL_IP_TIMEOUT` | 20 | 等待拨号网卡获取 IP 的最长时间（秒） |
+| `DIAL_IP_POLL_INTERVAL` | 0.5 | 拨号网卡 IP 轮询间隔（秒） |
+| `PROXY_READY_TIMEOUT` | 30 | 等待代理可用的最长时间（秒） |
+| `PROXY_READY_INTERVAL` | 2 | 代理可用性轮询间隔（秒） |
+| `API_TIMEOUT` | 5 | 代理池 API 请求超时时间（秒） |
+| `API_RETRY_ATTEMPTS` | 3 | 代理池 API 请求失败重试次数 |
+| `API_RETRY_INTERVAL` | 1 | 代理池 API 请求重试间隔（秒） |
+
+拨号成功后会立即开始检测代理可用性，代理就绪后马上上报，不再固定等待 10 秒；成功的拨号周期也不会重复休眠两次 `DIAL_CYCLE`。
 
 ### 执行
 

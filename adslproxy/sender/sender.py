@@ -1,159 +1,318 @@
 # coding=utf-8
-import re
-import time
-import requests
-from requests.exceptions import ConnectionError, ReadTimeout
-from adslproxy.db import RedisClient
-from adslproxy.settings import *
-import platform
-from loguru import logger
-from retrying import retry, RetryError
 import hashlib
+import os
+import re
+import signal
+import subprocess
+import time
 from urllib.parse import urlencode
 
-if platform.python_version().startswith('2.'):
-    import commands as subprocess
-elif platform.python_version().startswith('3.'):
-    import subprocess
-else:
-    raise ValueError('python version must be 2 or 3')
+import requests
+from loguru import logger
+from requests.exceptions import RequestException
+
+from adslproxy.settings import *
+
+IP_PATTERN = re.compile(r'\binet\s+((?:\d{1,3}\.){3}\d{1,3})\b')
 
 
 class Sender(object):
     """
-    生成 qs
+    拨号并发送到 API
     """
 
     def generate_url_signature(self, payload):
+        """
+        生成带签名的查询字符串。签名内容为按 key 排序后的 key/value 拼接，再拼接 API_SIGNATURE。
+        :param payload: 请求参数
+        :return: URL 查询字符串
+        """
+        payload = dict(payload)
         payload['timestamp'] = int(time.time())
-        qs = ''
-        for i in sorted(payload.items()):
-            qs += f'{i[0]}{i[1]}'
-        payload += API_SIGNATURE
+        qs = ''.join(f'{key}{value}' for key, value in sorted(payload.items()))
+        qs += API_SIGNATURE
         payload['signature'] = hashlib.md5(qs.encode('utf-8')).hexdigest()
         return urlencode(payload)
 
-    """
-    拨号并发送到 Redis
-    """
+    def api_request(self, path, payload, action):
+        """
+        调用代理池 API，带超时和有限重试，避免网络异常时永久阻塞拨号流程。
+        :param path: API 路径
+        :param payload: 请求参数
+        :param action: 日志中的操作名称
+        :return: 成功时的响应，失败返回 None
+        """
+        if not API_URL:
+            logger.error('API_URL is not configured')
+            return None
+
+        attempts = max(1, API_RETRY_ATTEMPTS)
+        base_url = API_URL.rstrip('/')
+        for attempt in range(1, attempts + 1):
+            qs = self.generate_url_signature(payload)
+            url = f'{base_url}{path}?{qs}'
+            try:
+                response = requests.get(url, timeout=API_TIMEOUT)
+            except RequestException as exc:
+                logger.warning(f'{action} attempt {attempt}/{attempts} failed: {exc}')
+            else:
+                if response.status_code == 200:
+                    return response
+                logger.warning(
+                    f'{action} attempt {attempt}/{attempts} returned '
+                    f'{response.status_code}: {response.text[:200]}'
+                )
+            if attempt < attempts:
+                time.sleep(API_RETRY_INTERVAL)
+        return None
+
+    def remove_proxy(self):
+        """
+        移除代理。移除失败不阻止拨号，避免因为控制面故障错过拨号周期。
+        :return: 是否移除成功
+        """
+        logger.info(f'Removing {CLIENT_NAME}...')
+        response = self.api_request('/api/remove', {'server': CLIENT_NAME}, 'remove proxy')
+        if response is not None:
+            logger.info(f'Removed {CLIENT_NAME} successfully')
+            return True
+        logger.warning(f'Remove {CLIENT_NAME} failed, continue dialing')
+        return False
+
+    def set_proxy(self, proxy):
+        """
+        设置代理
+        :param proxy: 代理
+        :return: 是否设置成功
+        """
+        ip, port = proxy.rsplit('@', 1)[-1].split(':', 1)
+        response = self.api_request('/api/update', {
+            'server': CLIENT_NAME,
+            'ip': ip,
+            'port': port
+        }, 'set proxy')
+        if response is not None and response.text == 'ok':
+            logger.info(f'Successfully set proxy {self.mask_proxy(proxy)}')
+            return True
+        logger.error(f'Set proxy {self.mask_proxy(proxy)} failed')
+        return False
+
+    @staticmethod
+    def mask_proxy(proxy):
+        """
+        日志中隐藏代理密码。
+        """
+        if '@' not in proxy:
+            return proxy
+        credentials, address = proxy.rsplit('@', 1)
+        username = credentials.split(':', 1)[0]
+        return f'{username}:***@{address}'
+
+    @staticmethod
+    def command_output(command, timeout=2):
+        """
+        获取命令输出，命令不存在或超时都返回空字符串。
+        """
+        try:
+            result = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+                timeout=timeout
+            )
+            return result.stdout or ''
+        except (OSError, subprocess.SubprocessError):
+            return ''
 
     def extract_ip(self):
         """
-        获取本机IP
-        :param ifname: 网卡名称
-        :return:
+        获取拨号网卡 IP。优先使用 ip 命令，兼容回退到 ifconfig。
+        :return: IP 地址或 None
         """
-        (status, output) = subprocess.getstatusoutput('ifconfig')
-        if not status == 0: return
-        pattern = re.compile(DIAL_IFNAME + '.*?inet.*?(\d+\.\d+\.\d+\.\d+).*?netmask', re.S)
-        result = re.search(pattern, output)
+        output = self.command_output(['ip', '-4', '-o', 'addr', 'show', 'dev', DIAL_IFNAME])
+        result = IP_PATTERN.search(output)
         if result:
-            # 返回拨号后的 IP 地址
             return result.group(1)
 
-    def test_proxy(self, proxy):
+        output = self.command_output(['ifconfig'])
+        interface_pattern = re.compile(
+            r'^' + re.escape(DIAL_IFNAME) + r'(?:\s|:).*?(?=^\S|\Z)',
+            re.MULTILINE | re.DOTALL
+        )
+        interface = interface_pattern.search(output)
+        if interface:
+            result = IP_PATTERN.search(interface.group(0))
+            if result:
+                return result.group(1)
+        return None
+
+    def test_proxy(self, proxy, timeout=TEST_TIMEOUT):
         """
         测试代理，返回测试结果
         :param proxy: 代理
+        :param timeout: 请求超时时间
         :return: 测试结果
         """
         try:
             response = requests.get(TEST_URL, proxies={
                 'http': 'http://' + proxy,
                 'https': 'https://' + proxy
-            }, timeout=TEST_TIMEOUT)
+            }, timeout=timeout)
             if response.status_code == 200:
                 return True
-        except (ConnectionError, ReadTimeout):
+        except RequestException:
+            pass
+        return False
+
+    def kill_process(self, process):
+        """
+        终止拨号命令及其子进程，避免超时后多个拨号进程并发运行。
+        """
+        try:
+            if os.name == 'posix':
+                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            else:
+                process.kill()
+        except (ProcessLookupError, PermissionError):
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+
+    def dial(self):
+        """
+        执行拨号命令，并限制最长执行时间。
+        :return: 拨号命令是否成功
+        """
+        popen_kwargs = {}
+        if os.name == 'posix':
+            popen_kwargs['start_new_session'] = True
+        try:
+            process = subprocess.Popen(
+                DIAL_BASH,
+                shell=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+                **popen_kwargs
+            )
+        except OSError as exc:
+            logger.error(f'Dial command failed to start: {exc}')
             return False
 
-    @retry(retry_on_result=lambda x: x is not True, stop_max_attempt_number=10)
-    def remove_proxy(self):
-        """
-        移除代理
-        :return: None
-        """
-        logger.info(f'Removing {CLIENT_NAME}...')
+        started_at = time.monotonic()
         try:
-            # 由于拨号就会中断连接，所以每次都要重新建立连接
-            payload = {
-                "server": CLIENT_NAME
-            }
+            stdout, stderr = process.communicate(timeout=DIAL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.kill_process(process)
+            process.communicate()
+            logger.error(f'Dial command timed out after {DIAL_TIMEOUT}s')
+            return False
 
-            qs = self.generate_url_signature(payload)
+        elapsed = time.monotonic() - started_at
+        if process.returncode != 0:
+            error = (stderr or stdout or '').strip()[-500:]
+            logger.error(f'Dial command exited with {process.returncode}: {error}')
+            return False
+        logger.info(f'Dial command completed in {elapsed:.1f}s')
+        return True
 
-            url = f"{API_URL}/api/remove?{qs}"
-            res = requests.get(url)
-            logger.info(f'Result is {res.text} Removed {CLIENT_NAME} successfully')
-            return True
-        except requests.exceptions.ConnectionError:
-            logger.info(f'Remove {CLIENT_NAME} failed')
-
-    def set_proxy(self, proxy):
+    def wait_for_ip(self):
         """
-        设置代理
+        轮询等待拨号网卡获取 IP，代替拨号后固定 sleep。
+        :return: IP 地址或 None
+        """
+        deadline = time.monotonic() + DIAL_IP_TIMEOUT
+        while True:
+            ip = self.extract_ip()
+            if ip:
+                return ip
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(DIAL_IP_POLL_INTERVAL, remaining))
+
+    def wait_for_valid_proxy(self, proxy):
+        """
+        在代理就绪后立即返回，避免固定等待；代理慢启动时也不会过早判定失败。
         :param proxy: 代理
-        :return: None
+        :return: 代理是否在限定时间内可用
         """
+        deadline = time.monotonic() + PROXY_READY_TIMEOUT
+        attempts = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            attempts += 1
+            if self.test_proxy(proxy, timeout=min(TEST_TIMEOUT, remaining)):
+                logger.debug(f'Proxy {self.mask_proxy(proxy)} became ready after {attempts} attempts')
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(PROXY_READY_INTERVAL, remaining))
 
-        payload = {
-            "server": CLIENT_NAME,
-            "ip": proxy.split(":")[0],
-            "port": proxy.split(":")[1]
-        }
-
-        qs = self.generate_url_signature(payload)
-        url = f"{API_URL}/api/update?{qs}"
-        res = requests.get(url)
-        if res.status_code == 200 and res.text == 'ok':
-            logger.info(f'Successfully set proxy {proxy}')
+    def build_proxy(self, ip):
+        """
+        构造代理字符串。
+        """
+        if PROXY_USERNAME and PROXY_PASSWORD:
+            return '{username}:{password}@{ip}:{port}'.format(
+                username=PROXY_USERNAME,
+                password=PROXY_PASSWORD,
+                ip=ip,
+                port=PROXY_PORT
+            )
+        return '{ip}:{port}'.format(ip=ip, port=PROXY_PORT)
 
     def loop(self):
         """
-        循环拨号
-        :return:
+        循环拨号。成功后按 DIAL_CYCLE 控制两次拨号的起点间隔，失败后按 DIAL_ERROR_CYCLE 快速重试。
         """
         while True:
+            cycle_started_at = time.monotonic()
             logger.info('Starting dial...')
-            self.run()
-            time.sleep(DIAL_CYCLE)
+            success = self.run()
+            elapsed = time.monotonic() - cycle_started_at
+            if success:
+                sleep_seconds = max(0, DIAL_CYCLE - elapsed)
+                logger.info(f'Dial cycle completed in {elapsed:.1f}s, next dial in {sleep_seconds:.1f}s')
+            else:
+                sleep_seconds = DIAL_ERROR_CYCLE
+                logger.warning(f'Dial cycle failed in {elapsed:.1f}s, retrying in {sleep_seconds:.1f}s')
+            if sleep_seconds > 0:
+                time.sleep(sleep_seconds)
 
     def run(self):
         """
-        拨号主进程
-        :return: None
+        执行一次拨号流程。
+        :return: 拨号、代理验证和上报是否全部成功
         """
-        logger.info('Dial started, remove proxy')
-        try:
-            self.remove_proxy()
-        except RetryError:
-            logger.error('Retried for max times, continue')
-        # 拨号
-        (status, output) = subprocess.getstatusoutput(DIAL_BASH)
-        if not status == 0:
-            logger.error('Dial failed')
-        # 获取拨号 IP
-        ip = self.extract_ip()
-        if ip:
-            logger.info(f'Get new IP {ip}')
-            if PROXY_USERNAME and PROXY_PASSWORD:
-                proxy = '{username}:{password}@{ip}:{port}'.format(username=PROXY_USERNAME,
-                                                                   password=PROXY_PASSWORD,
-                                                                   ip=ip, port=PROXY_PORT)
-            else:
-                proxy = '{ip}:{port}'.format(ip=ip, port=PROXY_PORT)
-            time.sleep(10)
-            if self.test_proxy(proxy):
-                logger.info(f'Valid proxy {proxy}')
-                # 将代理放入数据库
-                self.set_proxy(proxy)
-                time.sleep(DIAL_CYCLE)
-            else:
-                logger.error(f'Proxy invalid {proxy}')
-        else:
-            # 获取 IP 失败，重新拨号
-            logger.error('Get IP failed, re-dialing')
-            self.run()
+        started_at = time.monotonic()
+        self.remove_proxy()
+
+        if not self.dial():
+            return False
+
+        ip = self.wait_for_ip()
+        if not ip:
+            logger.error(f'Get IP failed after {DIAL_IP_TIMEOUT}s')
+            return False
+        logger.info(f'Get new IP {ip}')
+
+        proxy = self.build_proxy(ip)
+        if not self.wait_for_valid_proxy(proxy):
+            logger.error(f'Proxy invalid after {PROXY_READY_TIMEOUT}s: {self.mask_proxy(proxy)}')
+            return False
+
+        elapsed = time.monotonic() - started_at
+        logger.info(f'Valid proxy {self.mask_proxy(proxy)}, ready in {elapsed:.1f}s')
+        if not self.set_proxy(proxy):
+            return False
+        logger.info(f'Dial completed in {time.monotonic() - started_at:.1f}s')
+        return True
 
 
 def send(loop=True):
