@@ -2,7 +2,7 @@
 
 首先配置好代理，如使用 Squid，运行在 3128 端口，并设置好用户名和密码。
 
-配置好代理之后，即可使用本工具定时拨号并发送至 Redis。
+配置好代理之后，即可使用本工具定时拨号，并将有效代理上报到外部代理池写入 API。
 
 ### 安装 ADSLProxy
 
@@ -13,7 +13,7 @@ pip3 install -U adslproxy
 ### 设置环境变量
 
 ```
-# Redis 数据库地址、端口和密码
+# Redis 数据库地址、端口和密码（仅运行 serve/checker 时需要）
 export REDIS_HOST=
 export REDIS_PORT=
 export REDIS_PASSWORD=
@@ -23,7 +23,7 @@ export PROXY_PORT=
 export PROXY_USERNAME=
 # 拨号云主机配置的代理密码，无认证则留空
 export PROXY_PASSWORD=
-# 代理池 API 地址和签名密钥
+# 外部代理池写入 API 地址和签名密钥（不是 adslproxy serve 的只读 API）
 export API_URL=
 export API_SIGNATURE=
 ```
