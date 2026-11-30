@@ -23,7 +23,7 @@ export PROXY_PORT=
 export PROXY_USERNAME=
 # 拨号云主机配置的代理密码，无认证则留空
 export PROXY_PASSWORD=
-# 外部代理池写入 API 地址和签名密钥（不是 adslproxy serve 的只读 API）
+# 外部代理池写入 API 地址和签名密钥（建议 HTTPS；不是 adslproxy serve 的只读 API）
 export API_URL=
 export API_SIGNATURE=
 ```
