@@ -68,6 +68,30 @@ items:
                     secretKeyRef:
                       name: redis
                       key: password
+                - name: API_SIGNATURE
+                  valueFrom:
+                    secretKeyRef:
+                      name: adslproxy-api
+                      key: signature
+                      optional: true
+                - name: API_READ_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: adslproxy-api
+                      key: read-key
+                      optional: true
+                - name: PROXY_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: adslproxy-api
+                      key: proxy-username
+                      optional: true
+                - name: PROXY_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: adslproxy-api
+                      key: proxy-password
+                      optional: true
               image: germey/adslproxy
               name: adslproxy-server
               ports:

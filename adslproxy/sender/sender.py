@@ -1,19 +1,18 @@
 # coding=utf-8
-import hashlib
 import os
 import re
 import signal
 import subprocess
 import time
-from urllib.parse import urlencode
 
-import requests
 from loguru import logger
-from requests.exceptions import RequestException
 
+from adslproxy.api_auth import generate_url_signature as build_url_signature
+from adslproxy.http_client import HttpRequestError, get_with_total_timeout
 from adslproxy.settings import *
 
 IP_PATTERN = re.compile(r'\binet\s+(?:addr:)?((?:\d{1,3}\.){3}\d{1,3})\b')
+API_RESPONSE_MAX_BYTES = 1024
 
 
 class Sender(object):
@@ -27,19 +26,15 @@ class Sender(object):
         :param payload: 请求参数
         :return: URL 查询字符串
         """
-        payload = dict(payload)
-        payload['timestamp'] = int(time.time())
-        qs = ''.join(f'{key}{value}' for key, value in sorted(payload.items()))
-        qs += API_SIGNATURE
-        payload['signature'] = hashlib.md5(qs.encode('utf-8')).hexdigest()
-        return urlencode(payload)
+        return build_url_signature(payload, API_SIGNATURE)
 
-    def api_request(self, path, payload, action):
+    def api_request(self, path, payload, action, expected_text=None):
         """
         调用代理池 API，带超时和有限重试，避免网络异常时永久阻塞拨号流程。
         :param path: API 路径
         :param payload: 请求参数
         :param action: 日志中的操作名称
+        :param expected_text: 可选的成功响应正文
         :return: 成功时的响应，失败返回 None
         """
         if not API_URL:
@@ -52,11 +47,16 @@ class Sender(object):
             qs = self.generate_url_signature(payload)
             url = f'{base_url}{path}?{qs}'
             try:
-                response = requests.get(url, timeout=API_TIMEOUT)
-            except RequestException as exc:
+                response = get_with_total_timeout(
+                    url,
+                    timeout=API_TIMEOUT,
+                    max_bytes=API_RESPONSE_MAX_BYTES
+                )
+            except HttpRequestError as exc:
                 logger.warning(f'{action} attempt {attempt}/{attempts} failed: {exc}')
             else:
-                if response.status_code == 200:
+                if response.status_code == 200 and (
+                        expected_text is None or response.text == expected_text):
                     return response
                 logger.warning(
                     f'{action} attempt {attempt}/{attempts} returned '
@@ -90,8 +90,8 @@ class Sender(object):
             'server': CLIENT_NAME,
             'ip': ip,
             'port': port
-        }, 'set proxy')
-        if response is not None and response.text == 'ok':
+        }, 'set proxy', expected_text='ok')
+        if response is not None:
             logger.info(f'Successfully set proxy {self.mask_proxy(proxy)}')
             return True
         logger.error(f'Set proxy {self.mask_proxy(proxy)} failed')
@@ -154,26 +154,19 @@ class Sender(object):
         :param timeout: 请求超时时间
         :return: 测试结果
         """
-        response = None
+        scheme = PROXY_SCHEME.lower()
+        if scheme not in ('http', 'https'):
+            raise ValueError('PROXY_SCHEME must be http or https')
         try:
-            response = requests.get(TEST_URL, proxies={
-                'http': 'http://' + proxy,
-                'https': 'https://' + proxy
-            }, timeout=timeout, stream=True)
-            if response.status_code != 200:
-                return False
-            bytes_read = 0
-            max_bytes = max(1, PROXY_TEST_MAX_BYTES)
-            for chunk in response.iter_content(chunk_size=8192):
-                bytes_read += len(chunk)
-                if bytes_read >= max_bytes:
-                    break
-            return True
-        except RequestException:
+            response = get_with_total_timeout(
+                TEST_URL,
+                timeout=timeout,
+                proxy_url=scheme + '://' + proxy,
+                max_bytes=PROXY_TEST_MAX_BYTES
+            )
+            return response.status_code == 200
+        except HttpRequestError:
             return False
-        finally:
-            if response is not None:
-                response.close()
 
     def kill_process(self, process):
         """

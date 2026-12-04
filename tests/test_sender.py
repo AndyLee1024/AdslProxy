@@ -3,6 +3,7 @@ import os
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
@@ -44,6 +45,18 @@ class ProxyHandler(QuietHandler):
         self.end_headers()
 
 
+class TrickleHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.recv(4096)
+            self.request.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n')
+            while True:
+                self.request.sendall(b'1\r\nx\r\n')
+                time.sleep(0.05)
+        except OSError:
+            pass
+
+
 class SenderTest(unittest.TestCase):
     def test_generate_url_signature_uses_secret_in_signed_payload(self):
         with patch.object(sender_module, 'API_SIGNATURE', 'secret'), \
@@ -63,24 +76,36 @@ class SenderTest(unittest.TestCase):
         )
 
     def test_api_request_uses_timeout(self):
-        response = Mock(status_code=200, text='ok')
+        response = Mock(status_code=200, text='')
         with patch.object(sender_module, 'API_URL', 'http://api.example.com'), \
-                patch.object(sender_module.requests, 'get', return_value=response) as get:
+                patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
             result = Sender().api_request('/api/remove', {'server': 'adsl1'}, 'remove proxy')
 
         self.assertIs(result, response)
         self.assertEqual(get.call_count, 1)
-        self.assertEqual(get.call_args.kwargs['timeout'], sender_module.API_TIMEOUT)
+        self.assertEqual(get.call_args[1]['timeout'], sender_module.API_TIMEOUT)
+        self.assertEqual(get.call_args[1]['max_bytes'], sender_module.API_RESPONSE_MAX_BYTES)
 
     def test_api_request_retries_failed_requests(self):
         response = Mock(status_code=200, text='ok')
         with patch.object(sender_module, 'API_URL', 'http://api.example.com'), \
                 patch.object(sender_module, 'API_RETRY_ATTEMPTS', 2), \
                 patch.object(sender_module, 'API_RETRY_INTERVAL', 0), \
-                patch.object(sender_module.requests, 'get', side_effect=[sender_module.RequestException('boom'), response]) as get:
+                patch.object(sender_module, 'get_with_total_timeout', side_effect=[sender_module.HttpRequestError('boom'), response]) as get:
             result = Sender().api_request('/api/remove', {'server': 'adsl1'}, 'remove proxy')
 
         self.assertIs(result, response)
+        self.assertEqual(get.call_count, 2)
+
+    def test_api_request_retries_unexpected_ok_response_body(self):
+        response = Mock(status_code=200, text='busy')
+        with patch.object(sender_module, 'API_URL', 'http://api.example.com'), \
+                patch.object(sender_module, 'API_RETRY_ATTEMPTS', 2), \
+                patch.object(sender_module, 'API_RETRY_INTERVAL', 0), \
+                patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
+            result = Sender().api_request('/api/update', {'server': 'adsl1'}, 'set proxy', expected_text='ok')
+
+        self.assertIsNone(result)
         self.assertEqual(get.call_count, 2)
 
     def test_extract_ip_reads_only_requested_interface(self):
@@ -116,22 +141,64 @@ ppp0      Link encap:Point-to-Point Protocol
         with patch.object(Sender, 'command_output', side_effect=command_output):
             self.assertEqual(Sender().extract_ip(), '113.128.9.239')
 
-    def test_test_proxy_streams_and_closes_response(self):
+    def test_test_proxy_uses_total_timeout_client(self):
         response = Mock(status_code=200)
-        response.iter_content.return_value = [b'ok']
-        with patch.object(sender_module.requests, 'get', return_value=response) as get:
+        with patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
             self.assertTrue(Sender().test_proxy('1.2.3.4:3128'))
 
-        self.assertTrue(get.call_args.kwargs['stream'])
-        response.close.assert_called_once_with()
+        self.assertEqual(get.call_args[1]['proxy_url'], 'http://1.2.3.4:3128')
+        self.assertEqual(get.call_args[1]['max_bytes'], sender_module.PROXY_TEST_MAX_BYTES)
 
-    def test_test_proxy_fails_when_body_transfer_breaks(self):
-        response = Mock(status_code=200)
-        response.iter_content.side_effect = sender_module.RequestException('connection dropped')
-        with patch.object(sender_module.requests, 'get', return_value=response):
+    def test_test_proxy_fails_when_http_client_fails(self):
+        with patch.object(sender_module, 'get_with_total_timeout', side_effect=sender_module.HttpRequestError('connection dropped')):
             self.assertFalse(Sender().test_proxy('1.2.3.4:3128'))
 
-        response.close.assert_called_once_with()
+    def test_test_proxy_supports_tls_proxy_scheme(self):
+        response = Mock(status_code=200)
+        with patch.object(sender_module, 'PROXY_SCHEME', 'https'), \
+                patch.object(sender_module, 'get_with_total_timeout', return_value=response) as get:
+            self.assertTrue(Sender().test_proxy('1.2.3.4:3128'))
+
+        self.assertEqual(get.call_args[1]['proxy_url'], 'https://1.2.3.4:3128')
+
+    def test_test_proxy_rejects_unknown_proxy_scheme(self):
+        with patch.object(sender_module, 'PROXY_SCHEME', 'socks5'):
+            with self.assertRaises(ValueError):
+                Sender().test_proxy('1.2.3.4:3128')
+
+    def start_trickle_server(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), TrickleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.stop_server, server, thread)
+        return server
+
+    @staticmethod
+    def stop_server(server, thread):
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    def test_proxy_probe_uses_end_to_end_timeout(self):
+        server = self.start_trickle_server()
+        proxy = '127.0.0.1:%s' % server.server_address[1]
+        with patch.object(sender_module, 'TEST_URL', 'http://example.com/'):
+            started_at = time.monotonic()
+            self.assertFalse(Sender().test_proxy(proxy, timeout=0.2))
+            elapsed = time.monotonic() - started_at
+
+        self.assertLess(elapsed, 1.5)
+
+    def test_api_request_uses_end_to_end_timeout(self):
+        server = self.start_trickle_server()
+        with patch.object(sender_module, 'API_URL', 'http://127.0.0.1:%s' % server.server_address[1]), \
+                patch.object(sender_module, 'API_TIMEOUT', 0.2), \
+                patch.object(sender_module, 'API_RETRY_ATTEMPTS', 1):
+            started_at = time.monotonic()
+            self.assertIsNone(Sender().api_request('/api/remove', {'server': 'adsl1'}, 'remove proxy'))
+            elapsed = time.monotonic() - started_at
+
+        self.assertLess(elapsed, 1.5)
 
     def test_wait_for_ip_polls_until_ip_is_ready(self):
         with patch.object(Sender, 'extract_ip', side_effect=[None, None, '1.2.3.4']) as extract_ip, \
