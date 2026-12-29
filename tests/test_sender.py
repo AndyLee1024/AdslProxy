@@ -1,5 +1,6 @@
 import hashlib
 import os
+import random
 import socketserver
 import tempfile
 import threading
@@ -254,12 +255,99 @@ ppp0      Link encap:Point-to-Point Protocol
     def test_failed_cycle_uses_error_retry_interval(self):
         with patch.object(Sender, 'run', side_effect=[False, KeyboardInterrupt]), \
                 patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0), \
                 patch.object(sender_module.time, 'monotonic', side_effect=[100.0, 102.0, 200.0]), \
                 patch.object(sender_module.time, 'sleep') as sleep:
             with self.assertRaises(KeyboardInterrupt):
                 Sender().loop()
 
         sleep.assert_called_once_with(5)
+
+    def test_failed_cycles_back_off_exponentially(self):
+        with patch.object(Sender, 'run', side_effect=[False, False, False, KeyboardInterrupt]), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_BACKOFF_FACTOR', 2), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0), \
+                patch.object(sender_module.time, 'monotonic',
+                             side_effect=[100.0, 102.0, 200.0, 202.0, 300.0, 302.0, 400.0]), \
+                patch.object(sender_module.time, 'sleep') as sleep, \
+                patch.object(sender_module, 'logger') as logger:
+            with self.assertRaises(KeyboardInterrupt):
+                Sender().loop()
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 20])
+        warning_messages = [call.args[0] for call in logger.warning.call_args_list]
+        self.assertEqual(len(warning_messages), 3)
+        self.assertIn('consecutive failures 3', warning_messages[-1])
+        self.assertIn('retrying in 20.0s', warning_messages[-1])
+
+    def test_failed_cycle_backoff_caps_at_max(self):
+        with patch.object(Sender, 'run', side_effect=[False, False, False, False, KeyboardInterrupt]), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_BACKOFF_FACTOR', 2), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE_MAX', 15), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0), \
+                patch.object(sender_module.time, 'monotonic',
+                             side_effect=[100.0, 102.0, 200.0, 202.0, 300.0, 302.0, 400.0, 402.0, 500.0]), \
+                patch.object(sender_module.time, 'sleep') as sleep:
+            with self.assertRaises(KeyboardInterrupt):
+                Sender().loop()
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 15, 15])
+
+    def test_failed_cycle_backoff_jitter_uses_injected_random_source(self):
+        class FakeRandom(object):
+            def __init__(self, values):
+                self.values = list(values)
+
+            def uniform(self, low, high):
+                return self.values.pop(0)
+
+        with patch.object(Sender, 'run', side_effect=[False, False, KeyboardInterrupt]), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_BACKOFF_FACTOR', 2), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0.1), \
+                patch.object(sender_module, 'random', FakeRandom([0.05, -0.05])), \
+                patch.object(sender_module.time, 'monotonic', side_effect=[100.0, 102.0, 200.0, 202.0, 300.0]), \
+                patch.object(sender_module.time, 'sleep') as sleep:
+            with self.assertRaises(KeyboardInterrupt):
+                Sender().loop()
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5.25, 9.5])
+
+    def test_failed_cycle_backoff_jitter_stays_in_configured_range(self):
+        seeded_random = random.Random(42)
+        with patch.object(Sender, 'run', side_effect=[False] * 4 + [KeyboardInterrupt]), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_BACKOFF_FACTOR', 2), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0.1), \
+                patch.object(sender_module, 'random', seeded_random), \
+                patch.object(sender_module.time, 'monotonic',
+                             side_effect=[100.0, 102.0, 200.0, 202.0, 300.0, 302.0,
+                                          400.0, 402.0, 500.0, 502.0, 600.0]), \
+                patch.object(sender_module.time, 'sleep') as sleep:
+            with self.assertRaises(KeyboardInterrupt):
+                Sender().loop()
+
+        waits = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(waits), 4)
+        for wait, base in zip(waits, [5, 10, 20, 40]):
+            self.assertGreaterEqual(wait, base * 0.9)
+            self.assertLessEqual(wait, base * 1.1)
+
+    def test_successful_cycle_resets_consecutive_failure_count(self):
+        with patch.object(Sender, 'run', side_effect=[False, False, True, False, KeyboardInterrupt]), \
+                patch.object(sender_module, 'DIAL_CYCLE', 100), \
+                patch.object(sender_module, 'DIAL_ERROR_CYCLE', 5), \
+                patch.object(sender_module, 'DIAL_ERROR_BACKOFF_FACTOR', 2), \
+                patch.object(sender_module, 'DIAL_ERROR_JITTER', 0), \
+                patch.object(sender_module.time, 'monotonic',
+                             side_effect=[100.0, 102.0, 200.0, 202.0, 300.0, 310.0, 400.0, 402.0, 500.0]), \
+                patch.object(sender_module.time, 'sleep') as sleep:
+            with self.assertRaises(KeyboardInterrupt):
+                Sender().loop()
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 90, 5])
 
     def test_dial_command_times_out(self):
         with patch.object(sender_module, 'DIAL_BASH', 'sleep 2'), \

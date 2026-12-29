@@ -7,6 +7,12 @@ env = Env()
 DIAL_CYCLE = env.float('DIAL_CYCLE', 100)
 # 拨号出错重试间隔
 DIAL_ERROR_CYCLE = env.float('DIAL_ERROR_CYCLE', 5)
+# 拨号失败重试间隔的指数退避倍数，第 n 次连续失败的间隔为 DIAL_ERROR_CYCLE * DIAL_ERROR_BACKOFF_FACTOR ** (n - 1)
+DIAL_ERROR_BACKOFF_FACTOR = env.float('DIAL_ERROR_BACKOFF_FACTOR', 2)
+# 拨号失败重试间隔上限
+DIAL_ERROR_CYCLE_MAX = env.float('DIAL_ERROR_CYCLE_MAX', 300)
+# 拨号失败重试间隔的随机抖动比例（正负百分比），避免多台机器同一时刻重拨
+DIAL_ERROR_JITTER = env.float('DIAL_ERROR_JITTER', 0.1)
 # 拨号命令
 DIAL_BASH = env.str('DIAL_BASH', 'adsl-stop;adsl-start')
 # 拨号命令超时时间
