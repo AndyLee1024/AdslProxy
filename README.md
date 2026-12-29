@@ -51,7 +51,10 @@ Docker Compose 和 Kubernetes 示例都预留了 `API_SIGNATURE`、`API_READ_KEY
 | 环境变量 | 默认值 | 说明 |
 | --- | ---: | --- |
 | `DIAL_CYCLE` | 100 | 成功拨号时，两次拨号开始时间的间隔（秒） |
-| `DIAL_ERROR_CYCLE` | 5 | 拨号失败后的重试间隔（秒） |
+| `DIAL_ERROR_CYCLE` | 5 | 拨号失败后的基础重试间隔（秒） |
+| `DIAL_ERROR_BACKOFF_FACTOR` | 2 | 拨号连续失败时重试间隔的指数退避倍数：第 n 次连续失败的间隔为 `DIAL_ERROR_CYCLE × DIAL_ERROR_BACKOFF_FACTOR^(n-1)`，拨号成功后计数清零 |
+| `DIAL_ERROR_CYCLE_MAX` | 300 | 拨号失败重试间隔的上限（秒） |
+| `DIAL_ERROR_JITTER` | 0.1 | 拨号失败重试间隔的随机抖动比例（±，如 0.1 表示 ±10%），避免多台机器同一时刻重拨 |
 | `DIAL_TIMEOUT` | 60 | 拨号命令最长执行时间（秒） |
 | `DIAL_IP_TIMEOUT` | 20 | 等待拨号网卡获取 IP 的最长时间（秒） |
 | `DIAL_IP_POLL_INTERVAL` | 0.5 | 拨号网卡 IP 轮询间隔（秒） |

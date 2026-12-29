@@ -1,5 +1,6 @@
 # coding=utf-8
 import os
+import random
 import re
 import signal
 import subprocess
@@ -296,19 +297,31 @@ class Sender(object):
 
     def loop(self):
         """
-        循环拨号。成功后按 DIAL_CYCLE 控制两次拨号的起点间隔，失败后按 DIAL_ERROR_CYCLE 快速重试。
+        循环拨号。成功后按 DIAL_CYCLE 控制两次拨号的起点间隔，并清零连续失败计数；
+        连续失败时按指数退避加随机抖动重试：间隔为 DIAL_ERROR_CYCLE 乘
+        DIAL_ERROR_BACKOFF_FACTOR 的连续失败次数次方，上限 DIAL_ERROR_CYCLE_MAX。
         """
+        consecutive_failures = 0
         while True:
             cycle_started_at = time.monotonic()
             logger.info('Starting dial...')
             success = self.run()
             elapsed = time.monotonic() - cycle_started_at
             if success:
+                consecutive_failures = 0
                 sleep_seconds = max(0, DIAL_CYCLE - elapsed)
                 logger.info(f'Dial cycle completed in {elapsed:.1f}s, next dial in {sleep_seconds:.1f}s')
             else:
-                sleep_seconds = DIAL_ERROR_CYCLE
-                logger.warning(f'Dial cycle failed in {elapsed:.1f}s, retrying in {sleep_seconds:.1f}s')
+                consecutive_failures += 1
+                backoff_seconds = min(
+                    DIAL_ERROR_CYCLE * DIAL_ERROR_BACKOFF_FACTOR ** (consecutive_failures - 1),
+                    DIAL_ERROR_CYCLE_MAX
+                )
+                sleep_seconds = max(0, backoff_seconds * (
+                    1 + random.uniform(-DIAL_ERROR_JITTER, DIAL_ERROR_JITTER)))
+                logger.warning(
+                    f'Dial cycle failed in {elapsed:.1f}s, consecutive failures '
+                    f'{consecutive_failures}, retrying in {sleep_seconds:.1f}s')
             if sleep_seconds > 0:
                 time.sleep(sleep_seconds)
 
